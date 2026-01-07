@@ -1,0 +1,12 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: ai-factory-validation-nfs
+  namespace: {{include "aifv.validationNamespace" .}}
+data:
+  pvcName: {{ .Values.nfs.pvcName | quote}}
+  mountPath: {{ .Values.nfs.mountPath | quote}}
+  testsPath: {{ .Values.nfs.paths.tests | quote}}
+  datasetsPath: {{ .Values.nfs.paths.datasets | quote}}
+  checkpointsPath: {{ .Values.nfs.paths.checkpoints | quote}}
+  resultsPath: {{ .Values.nfs.paths.results | quote}}

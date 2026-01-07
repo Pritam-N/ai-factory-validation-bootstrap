@@ -1,0 +1,11 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: ai-factory-validation-git
+  namespace: {{include "aifv.validationNamespace" .}}
+data:
+  repoUrl: {{ .Values.git.repoUrl | quote}}
+  defaultRef: {{ .Values.git.defaultRef | quote}}
+  suiteRoot: {{ .Values.git.suiteRoot | quote}}
+  credentialSecretName: {{ .Values.git.credentialSecretName | quote}}
+  tokenKey: {{ .Values.git.tokenKey | quote}}

@@ -1,0 +1,51 @@
+namespace:
+  argo: argo
+  validation: validation
+
+argoWorkflows:
+  enabled: true
+  values:
+    server:
+      enabled: true
+    controller:
+      metricsConfig:
+        enabled: true
+    workflow:
+      serviceAccount:
+        create: false
+        name: ai-factory-validation-sa
+
+rbac:
+  clusterWide: false
+
+git:
+  repoUrl: "https://github.com/Pritam-N/ai-factory-validation.git"
+  defaultRef: "main"
+  suiteRoot: "suites"
+  credentialSecretName: ""
+  tokenKey: "token"
+
+nfs:
+  pvcName: nfs-rwx
+  mountPath: "/mnt/nfs"
+  paths:
+    tests: "/mnt/nfs/tests"
+    datasets: "/mnt/nfs/datasets"
+    checkpoints: "/mnt/nfs/checkpoints"
+    results: "/mnt/nfs/results"
+
+workflow:
+  image:
+    repository: "python"
+    tag: "3.11-slim"
+  ttlSecondsAfterFinished: 86400
+  defaultParallelism: 4
+
+ingress:
+  enabled: false
+  className: "nginx"
+  host: "argo.example.com"
+  path: "/"
+  tls:
+    enabled: false
+    secretName: ""
