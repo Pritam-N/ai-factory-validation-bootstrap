@@ -1,0 +1,10 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: ai-factory-validation-scripts
+  namespace: {{ include "aifv.validationNamespace" . }}
+data:
+  expand_suite.py: |
+{{ .Files.Get "scripts/expand_suite.py" | indent 4 }}
+  run_case.py: |
+{{ .Files.Get "scripts/run_case.py" | indent 4 }}

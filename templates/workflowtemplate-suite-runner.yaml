@@ -1,0 +1,115 @@
+apiVersion: argoproj.io/v1alpha1
+kind: WorkflowTemplate
+metadata:
+  name: suite-runner
+  namespace: {{ include "aifv.validationNamespace" . }}
+spec:
+  serviceAccountName: {{ include "aifv.saName" . }}
+  entrypoint: main
+  parallelism: {{ .Values.workflow.defaultParallelism }}
+  ttlStrategy:
+    secondsAfterCompletion: {{ .Values.workflow.ttlSecondsAfterFinished }}
+  arguments:
+    parameters:
+      - name: suite_path
+        value: "tests/suites/smoke.yaml"
+      - name: git_ref
+        value: "{{ .Values.git.defaultRef }}"
+      - name: run_id
+        value: ""
+  templates:
+    - name: main
+      steps:
+        - - name: expand
+            template: expand-suite
+        - - name: run-cases
+            template: run-one-case
+            arguments:
+              parameters:
+                - name: case_path
+                  value: "{{`{{item}}`}}"
+                - name: git_ref
+                  value: "{{`{{workflow.parameters.git_ref}}`}}"
+                - name: suite_path
+                  value: "{{`{{workflow.parameters.suite_path}}`}}"
+                - name: run_id
+                  value: "{{`{{steps.expand.outputs.parameters.run_id}}`}}"
+            withParam: "{{`{{steps.expand.outputs.parameters.cases_json}}`}}"
+
+    - name: expand-suite
+      outputs:
+        parameters:
+          - name: cases_json
+            valueFrom:
+              path: /tmp/cases.json
+          - name: run_id
+            valueFrom:
+              path: /tmp/run_id.txt
+      container:
+        image: "{{ .Values.workflow.image.repository }}:{{ .Values.workflow.image.tag }}"
+        command: ["bash","-lc"]
+        env:
+          - name: GIT_REPO_URL
+            valueFrom:
+              configMapKeyRef:
+                name: ai-factory-validation-git
+                key: repoUrl
+          - name: NFS_RESULTS
+            valueFrom:
+              configMapKeyRef:
+                name: ai-factory-validation-nfs
+                key: resultsPath
+        volumeMounts:
+          - name: scripts
+            mountPath: /opt/aifv
+          - name: nfs
+            mountPath: {{ .Values.nfs.mountPath }}
+        args:
+          - |
+            set -euo pipefail
+            apt-get update && apt-get install -y --no-install-recommends git ca-certificates && rm -rf /var/lib/apt/lists/*
+            pip install --no-cache-dir pyyaml
+
+            RUN_ID="{{`{{workflow.parameters.run_id}}`}}"
+            if [ -z "${RUN_ID}" ]; then RUN_ID="run-$(date +%Y%m%d-%H%M%S)"; fi
+            echo -n "${RUN_ID}" > /tmp/run_id.txt
+
+            WORKDIR="$(mktemp -d)"
+            git clone "${GIT_REPO_URL}" "${WORKDIR}/repo"
+            cd "${WORKDIR}/repo"
+            git checkout "{{`{{workflow.parameters.git_ref}}`}}"
+
+            python /opt/aifv/expand_suite.py \
+              --repo-root "${WORKDIR}/repo" \
+              --suite "{{`{{workflow.parameters.suite_path}}`}}" \
+              --out /tmp/cases.json
+
+            # Create run root folder on NFS for convenience
+            mkdir -p "${NFS_RESULTS}/${RUN_ID}"
+      volumes:
+        - name: nfs
+          persistentVolumeClaim:
+            claimName: {{ .Values.nfs.pvcName }}
+        - name: scripts
+          configMap:
+            name: ai-factory-validation-scripts
+            defaultMode: 0755
+
+    - name: run-one-case
+      inputs:
+        parameters:
+          - name: case_path
+          - name: git_ref
+          - name: suite_path
+          - name: run_id
+      templateRef:
+        name: test-runner
+        template: run-test
+      arguments:
+        parameters:
+          - name: test_path
+            value: "{{`{{inputs.parameters.case_path}}`}}"
+          - name: git_ref
+            value: "{{`{{inputs.parameters.git_ref}}`}}"
+          - name: run_id
+            value: "{{`{{inputs.parameters.run_id}}`}}"

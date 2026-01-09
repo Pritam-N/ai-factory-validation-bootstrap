@@ -1,0 +1,84 @@
+apiVersion: argoproj.io/v1alpha1
+kind: WorkflowTemplate
+metadata:
+  name: test-runner
+  namespace: {{ include "aifv.validationNamespace" . }}
+spec:
+  serviceAccountName: {{ include "aifv.saName" . }}
+  entrypoint: run-test
+  ttlStrategy:
+    secondsAfterCompletion: {{ .Values.workflow.ttlSecondsAfterFinished }}
+  arguments:
+    parameters:
+      - name: test_path
+        value: "tests/cases/example.yaml"
+      - name: git_ref
+        value: "{{ .Values.git.defaultRef }}"
+      - name: run_id
+        value: ""
+  templates:
+    - name: run-test
+      inputs:
+        parameters:
+          - name: test_path
+          - name: git_ref
+          - name: run_id
+      container:
+        image: "{{ .Values.workflow.image.repository }}:{{ .Values.workflow.image.tag }}"
+        command: ["bash","-lc"]
+        env:
+          - name: GIT_REPO_URL
+            valueFrom:
+              configMapKeyRef:
+                name: ai-factory-validation-git
+                key: repoUrl
+          - name: NFS_RESULTS
+            valueFrom:
+              configMapKeyRef:
+                name: ai-factory-validation-nfs
+                key: resultsPath
+          - name: NFS_MOUNT
+            valueFrom:
+              configMapKeyRef:
+                name: ai-factory-validation-nfs
+                key: mountPath
+        volumeMounts:
+          - name: scripts
+            mountPath: /opt/aifv
+          - name: nfs
+            mountPath: {{ .Values.nfs.mountPath }}
+        args:
+          - |
+            set -euo pipefail
+            apt-get update && apt-get install -y --no-install-recommends git ca-certificates curl && rm -rf /var/lib/apt/lists/*
+            pip install --no-cache-dir pyyaml
+
+            # install kubectl (portable day-1 approach)
+            KVER="v1.30.0"
+            curl -fsSL -o /usr/local/bin/kubectl "https://dl.k8s.io/release/${KVER}/bin/linux/amd64/kubectl"
+            chmod +x /usr/local/bin/kubectl
+            kubectl version --client=true
+
+            RUN_ID="{{`{{inputs.parameters.run_id}}`}}"
+            if [ -z "${RUN_ID}" ]; then RUN_ID="run-$(date +%Y%m%d-%H%M%S)"; fi
+
+            WORKDIR="$(mktemp -d)"
+            git clone "${GIT_REPO_URL}" "${WORKDIR}/repo"
+            cd "${WORKDIR}/repo"
+            git checkout "{{`{{inputs.parameters.git_ref}}`}}"
+
+            python /opt/aifv/run_case.py \
+              --repo-root "${WORKDIR}/repo" \
+              --case "{{`{{inputs.parameters.test_path}}`}}" \
+              --namespace "{{ include "aifv.validationNamespace" . }}" \
+              --run-id "${RUN_ID}" \
+              --nfs-results "${NFS_RESULTS}" \
+              --nfs-mount "{{ .Values.nfs.mountPath }}"
+      volumes:
+        - name: nfs
+          persistentVolumeClaim:
+            claimName: {{ .Values.nfs.pvcName }}
+        - name: scripts
+          configMap:
+            name: ai-factory-validation-scripts
+            defaultMode: 0755

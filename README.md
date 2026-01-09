@@ -604,3 +604,177 @@ In the next message, I’ll paste the upgraded suite-runner template that:
 	•	pretraining smoke (same)
 
 No extra dependencies needed.
+
+
+
+They fit in two places, and you’ll be happiest if you separate them by intent:
+	1.	Bootstrap manifests (cluster add-ons) → go inside the Helm chart (ai-factory-validation-bootstrap)
+	2.	Workload manifests (the actual validation test workloads) → go in the Git test-catalog repo (pulled by workflows), with optional overlays on NFS.
+
+That split keeps “one-click install” clean, and keeps “test definitions” versioned and portable.
+
+⸻
+
+1) What goes into the Helm chart vs Git vs NFS
+
+A) Put inside the Helm chart (bootstrap layer)
+
+These are the things you want installed once per cluster:
+	•	Argo Workflows install (dependency)
+	•	validation namespace + SA + RBAC
+	•	ConfigMaps (git url/ref, nfs pvc + paths)
+	•	WorkflowTemplates (suite-runner, test-runner)
+	•	Optional Ingress for Argo UI
+
+✅ These are stable, cluster-scoped-ish, and don’t change per test case.
+
+⸻
+
+B) Put inside Git (test catalog layer) — this is where your “set of manifests” usually belongs
+
+Your existing manifests that run:
+	•	inference servers (vLLM/TGI/Triton/TRT-LLM)
+	•	genai-perf Jobs
+	•	SFT/pretrain Jobs / PyTorchJobs / JobSets
+	•	services, HPA, configmaps per test
+	•	tolerations/node selectors/runtimeClass, etc.
+
+→ Place them under the Git repo that Argo clones.
+
+Suggested structure
+
+ai-factory-validation/
+  manifests/
+    inference/
+      vllm/
+        base/                 # deployment+svc+cm generic
+        overlays/
+          h100-8x/            # nodeSelector/tolerations/resources
+          h200-8x/
+      triton/
+    perf/
+      genai-perf/
+        base/
+        overlays/
+          ttft/
+          throughput/
+    training/
+      sft/
+        base/
+        overlays/
+          lora/
+          full-finetune/
+      pretrain-smoke/
+  tests/
+    inference/
+      vllm_llama3_70b_h100_8x.yaml      # points to manifests + params
+    perf/
+      genai_perf_ttft.yaml
+    training/
+      sft_lora_smoke.yaml
+  suites/
+    smoke/                               # folder of test yamls
+    full/
+
+Why Git is best here
+	•	versioned + reviewable
+	•	tied to a commit SHA (provenance)
+	•	easy to share across clusters
+
+⸻
+
+C) Put on NFS (data + results + optional local overrides)
+
+NFS is perfect for:
+	•	datasets / prompts / checkpoints
+	•	outputs (results JSON, logs, summaries)
+	•	optional “override manifests” for quick local testing
+
+Recommended:
+
+/mnt/nfs/datasets/...
+/mnt/nfs/checkpoints/...
+/mnt/nfs/prompts/...
+/mnt/nfs/results/<run-id>/...
+/mnt/nfs/overrides/   # optional: emergency hotfix manifests without git
+
+
+⸻
+
+2) How your manifests are “used” by the workflows
+
+Pattern 1 (recommended): Treat manifests as Kustomize/Helm units
+
+Instead of raw kubectl apply -f, wrap them as:
+	•	Kustomize bases + overlays (super good for GPU configs)
+or
+	•	Helm charts with values per test
+
+Then each test case YAML simply points to what to deploy.
+
+Example test case (Git tests/perf/genai_perf_ttft.yaml):
+
+id: genai-perf-ttft
+kind: perf
+deploy:
+  kustomize: manifests/inference/vllm/overlays/h100-8x
+run:
+  kustomize: manifests/perf/genai-perf/overlays/ttft
+collect:
+  results:
+    - path: /output/results.json
+thresholds:
+  p95_ms: 450
+
+Pattern 2: Raw manifests
+
+If they’re already “done” as plain YAML folders, you can still do:
+	•	kubectl apply -f manifests/inference/vllm/h100-8x/
+	•	kubectl apply -f manifests/perf/genai-perf/ttft/
+
+But you’ll quickly want overlays as matrix grows.
+
+⸻
+
+3) Where exactly to put “my set of manifests” right now
+
+If you already have a working set of YAMLs, do this:
+
+Step A: Move them into the Git repo under manifests/
+
+Group by function:
+	•	manifests/inference/...
+	•	manifests/perf/...
+	•	manifests/training/...
+
+Step B: Create “test case YAMLs” that reference them
+
+In tests/..., one per scenario, each pointing to a manifest folder and parameters.
+
+Step C: Suite = folder of tests
+
+suites/smoke/ contains test yamls. suite-runner will iterate them.
+
+⸻
+
+4) How this plugs into Argo UI “Submit”
+	•	You submit suite-runner
+	•	Provide suite_path = suites/full (or suites/smoke)
+	•	It clones Git and applies the manifests referenced by each test
+
+⸻
+
+5) Practical recommendation (so you don’t redo work)
+
+Don’t rewrite your manifests. Just reorganize them:
+	•	Put your existing YAML folders under manifests/
+	•	Add thin Kustomize overlays later only where needed (nodeSelector/resources)
+
+⸻
+
+Next step (no questions needed)
+
+If you paste the top-level list of your manifest folders (even just names), I’ll map them into the exact Git structure above and show:
+	•	how each becomes a test.yaml
+	•	how test-runner should apply them (kubectl vs kustomize/helm)
+	•	how results/log collection should be standardized on NFS
